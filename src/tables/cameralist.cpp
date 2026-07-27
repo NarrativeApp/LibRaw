@@ -1192,6 +1192,7 @@ static const char *static_camera_list[] = {
 	"Sony ILCE-7RM4 (A7R IV)",
 	"Sony ILCE-7RM4A (A7R IVA)",
 	"Sony ILCE-7RM5 (A7R V)",
+	"Sony ILCE-7RM6 (A7R VI)",
 	"Sony ILCE-7S (A7S)",
 	"Sony ILCE-7SM2 (A7S II)",
 	"Sony ILCE-7SM3 (A7S III)",
