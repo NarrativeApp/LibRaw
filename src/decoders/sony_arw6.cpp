@@ -16,6 +16,7 @@
 
 #include <algorithm>
 #include <stdint.h>
+#include <utility>
 #include <string.h>
 #include <vector>
 
@@ -25,11 +26,6 @@ const int SONY_ARW6_STREAM_OFFSET = 0x200;
 const int SONY_ARW6_INTERNAL_BIAS = 2048;
 const size_t SONY_ARW6_MAX_PLANE_SAMPLES = size_t(128) * 1024 * 1024;
 const INT64 SONY_ARW6_WORKING_BYTES_PER_TILE_PIXEL = 24;
-
-static inline int sony_arw6_align_up(int value, int multiple)
-{
-  return ((value + multiple - 1) / multiple) * multiple;
-}
 
 static inline INT64 sony_arw6_memory_limit_bytes(unsigned max_raw_memory_mb)
 {
@@ -790,14 +786,6 @@ static int sony_arw6_infer_packet_width(int group, int packet_type,
   throw LIBRAW_EXCEPTION_IO_CORRUPT;
 }
 
-static int sony_arw6_expected_packet_rows(int group, int coded_height)
-{
-  sony_arw6_require(group >= 0 && group <= 4);
-  sony_arw6_require(coded_height > 0 && coded_height <= 0x7fff);
-  const int padded_height = sony_arw6_align_up(coded_height, 16);
-  return (padded_height / 16 + 1) * sony_arw6_row_multiplier(group);
-}
-
 /* ---- ARW6 vertical canvas geometry ----
 
    A tile's component rows (comp_height = tile height / 2) sit on a shared
@@ -812,8 +800,8 @@ static int sony_arw6_expected_packet_rows(int group, int coded_height)
    bit-exactly against Adobe DNG Converter output; the layout matches the
    reverse-engineered format description in abbradar/arw6_decode. */
 
-#define SONY_ARW6_CHUNK_ROWS 8   /* canvas rows per chunk (4 levels) */
-#define SONY_ARW6_CHUNK_ORIGIN 4 /* canvas row where chunk 0 begins */
+static const int SONY_ARW6_CHUNK_ROWS = 8;   /* canvas rows per chunk (4 levels) */
+static const int SONY_ARW6_CHUNK_ORIGIN = 4; /* canvas row where chunk 0 begins */
 
 static inline int sony_arw6_ceil_div(int a, int b)
 {
@@ -979,7 +967,7 @@ static SonyArw6Packet sony_arw6_parse_packet(const uchar *data, uint32_t length)
 static std::vector<SonyArw6Plane>
 sony_arw6_decode_packet_arrays(const uchar *stream, uint32_t stream_size,
                                const std::vector<SonyArw6DirectoryEntry> &dir,
-                               int mosaic_width, int coded_height, int group,
+                               int mosaic_width, int n_blocks, int group,
                                int index)
 {
   const SonyArw6DirectoryEntry e = sony_arw6_find_entry(dir, group, index);
@@ -988,19 +976,16 @@ sony_arw6_decode_packet_arrays(const uchar *stream, uint32_t stream_size,
   const int row_width = sony_arw6_infer_packet_width(group, p.type, mosaic_width);
   const int row_multiplier = sony_arw6_row_multiplier(group);
   const int rows = p.block_count * row_multiplier;
-  const int expected_rows = sony_arw6_expected_packet_rows(group, coded_height);
   const int groups_per_row = (row_width + 3) / 4;
   sony_arw6_require(row_width > 0 && groups_per_row > 0 && rows > 0);
-  sony_arw6_require((coded_height & 1) == 0 &&
-                    p.block_count == sony_arw6_chunk_count(coded_height / 2));
-  sony_arw6_require(rows <= expected_rows);
+  sony_arw6_require(p.block_count == n_blocks);
   sony_arw6_require(size_t(p.block_count) <=
                     (stream_size / 16U + 1U)); /* weak corruption guard */
 
   std::vector<SonyArw6Plane> planes;
   planes.reserve(components);
   for (int c = 0; c < components; c++)
-    planes.push_back(SonyArw6Plane(expected_rows, row_width));
+    planes.push_back(SonyArw6Plane(rows, row_width));
 
   for (int ri = 0; ri < p.block_count; ri++)
   {
@@ -1023,19 +1008,18 @@ sony_arw6_decode_packet_arrays(const uchar *stream, uint32_t stream_size,
   return planes;
 }
 
-static SonyArw6Plane sony_arw6_integrate_type1(const SonyArw6Plane &coeffs,
-                                               int rows, int dc_offset)
+static SonyArw6Plane sony_arw6_integrate_type1(const SonyArw6Plane &coeffs)
 {
-  sony_arw6_require(rows > 0 && rows <= coeffs.rows);
-  SonyArw6Plane out(rows, coeffs.cols);
-  for (int y = 0; y < rows; y++)
+  sony_arw6_require(coeffs.rows > 0);
+  SonyArw6Plane out(coeffs.rows, coeffs.cols);
+  for (int y = 0; y < coeffs.rows; y++)
   {
     int32_t acc = sony_arw6_sign16(coeffs.at(y, 0)) * 2;
-    out.at(y, 0) = acc / 2 + dc_offset;
+    out.at(y, 0) = acc / 2;
     for (int x = 1; x < coeffs.cols; x++)
     {
       acc += sony_arw6_sign16(coeffs.at(y, x)) * 2;
-      out.at(y, x) = acc / 2 + dc_offset;
+      out.at(y, x) = acc / 2;
     }
   }
   return out;
@@ -1084,11 +1068,14 @@ static SonyArw6Plane sony_arw6_inv53_axis1(const SonyArw6Plane &low,
    a partial chunk window are stored at half amplitude; `hh_edge` restores
    them via sony_arw6_edge_detail(). */
 static SonyArw6Plane sony_arw6_extract_orientation(
-    const std::vector<SonyArw6Plane> &planes, int row_multiplier,
-    int n_chunks, const SonyArw6Span *spans, int n_orient, int oi,
-    bool hh_edge, bool odd_edge_mode)
+    const std::vector<SonyArw6Plane> &planes, int n_chunks,
+    const SonyArw6Span *spans, int n_orient, int oi, bool hh_edge,
+    bool odd_edge_mode)
 {
   const SonyArw6Span &sp = spans[oi];
+  /* Records hold rpc rows per plane slot; every span in a packet shares it
+     (step * rpc == SONY_ARW6_CHUNK_ROWS). */
+  const int row_multiplier = sp.rpc;
   const int count = sp.bottom - sp.top;
   sony_arw6_require(count > 0 && !planes.empty());
   const int cols = planes[0].cols;
@@ -1100,12 +1087,8 @@ static SonyArw6Plane sony_arw6_extract_orientation(
     for (int o = 0; o < n_orient; o++)
     {
       const SonyArw6Span &osp = spans[o];
-      int lo = osp.base + c * osp.rpc;
-      int hi = lo + osp.rpc;
-      if (lo < osp.top)
-        lo = osp.top;
-      if (hi > osp.bottom)
-        hi = osp.bottom;
+      const int lo = std::max(osp.base + c * osp.rpc, osp.top);
+      const int hi = std::min(osp.base + (c + 1) * osp.rpc, osp.bottom);
       const int window = hi - lo;
       if (window <= 0)
         continue;
@@ -1292,10 +1275,8 @@ static SonyArw6DecodedTile sony_arw6_decode_stream_tile(const uchar *stream,
   sony_arw6_require(sony_arw6_parse_stream_header(stream, stream_size, header));
   const std::vector<SonyArw6DirectoryEntry> dir =
       sony_arw6_parse_directory(stream, stream_size);
-  const int coded_height = header.logical_height;
-  sony_arw6_require(header.coded_width > 0 && coded_height > 0 &&
-                    (coded_height & 1) == 0);
-  const int comp_height = coded_height / 2;
+  const int comp_height = header.coded_half_height;
+  sony_arw6_require(header.coded_width > 0 && comp_height > 0);
   const int comp_top = sony_arw6_comp_top(comp_height);
   const int n_chunks = sony_arw6_chunk_count(comp_height);
 
@@ -1306,18 +1287,17 @@ static SonyArw6DecodedTile sony_arw6_decode_stream_tile(const uchar *stream,
   {
     std::vector<SonyArw6Plane> p =
         sony_arw6_decode_packet_arrays(stream, stream_size, dir,
-                                       header.coded_width, coded_height, 0,
+                                       header.coded_width, n_chunks, 0,
                                        comp);
-    SonyArw6Plane ll = sony_arw6_extract_orientation(p, 1, n_chunks, &ll_span,
-                                                     1, 0, false, false);
-    comps[comp] = sony_arw6_integrate_type1(ll, ll.rows, 0);
+    SonyArw6Plane ll = sony_arw6_extract_orientation(p, n_chunks, &ll_span, 1,
+                                                     0, false, false);
+    comps[comp] = sony_arw6_integrate_type1(ll);
   }
 
   /* detail groups, coarsest first */
   for (int group = 1; group <= 3; group++)
   {
     const int step = 8 >> (group - 1);
-    const int rm = sony_arw6_row_multiplier(group);
     SonyArw6Span spans[3];
     spans[0] = sony_arw6_make_span(comp_top, comp_height, step, 0); /* HL */
     spans[1] =
@@ -1332,14 +1312,14 @@ static SonyArw6DecodedTile sony_arw6_decode_stream_tile(const uchar *stream,
       const bool odd_edge = group == 3 && comp != 0;
       std::vector<SonyArw6Plane> p =
           sony_arw6_decode_packet_arrays(stream, stream_size, dir,
-                                         header.coded_width, coded_height,
+                                         header.coded_width, n_chunks,
                                          group, comp);
-      SonyArw6Plane hl = sony_arw6_extract_orientation(p, rm, n_chunks, spans,
-                                                       3, 0, false, false);
-      SonyArw6Plane lh = sony_arw6_extract_orientation(p, rm, n_chunks, spans,
-                                                       3, 1, false, false);
-      SonyArw6Plane hh = sony_arw6_extract_orientation(p, rm, n_chunks, spans,
-                                                       3, 2, true, odd_edge);
+      SonyArw6Plane hl = sony_arw6_extract_orientation(p, n_chunks, spans, 3,
+                                                       0, false, false);
+      SonyArw6Plane lh = sony_arw6_extract_orientation(p, n_chunks, spans, 3,
+                                                       1, false, false);
+      SonyArw6Plane hh = sony_arw6_extract_orientation(p, n_chunks, spans, 3,
+                                                       2, true, odd_edge);
       comps[comp] = sony_arw6_merge_level(comps[comp], hl, lh, hh, coarse_odd);
     }
   }
@@ -1347,17 +1327,17 @@ static SonyArw6DecodedTile sony_arw6_decode_stream_tile(const uchar *stream,
   const SonyArw6Span hi_span = sony_arw6_make_span(comp_top, comp_height, 1, 0);
   std::vector<SonyArw6Plane> g4 =
       sony_arw6_decode_packet_arrays(stream, stream_size, dir,
-                                     header.coded_width, coded_height, 4, 0);
-  SonyArw6Plane green_hi = sony_arw6_extract_orientation(g4, 8, n_chunks,
+                                     header.coded_width, n_chunks, 4, 0);
+  SonyArw6Plane green_hi = sony_arw6_extract_orientation(g4, n_chunks,
                                                          &hi_span, 1, 0,
                                                          false, false);
   SonyArw6Plane full_green = sony_arw6_final_green(comps[0], green_hi);
 
   SonyArw6DecodedTile out;
-  out.green = comps[0];
-  out.red_residual = comps[1];
-  out.blue_residual = comps[2];
-  out.full_green = full_green;
+  out.green = std::move(comps[0]);
+  out.red_residual = std::move(comps[1]);
+  out.blue_residual = std::move(comps[2]);
+  out.full_green = std::move(full_green);
   return out;
 }
 
