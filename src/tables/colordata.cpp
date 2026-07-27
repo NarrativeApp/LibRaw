@@ -1747,6 +1747,8 @@ int LibRaw::adobe_coeff(unsigned make_idx, const char *t_model,
 
     { LIBRAW_CAMERAMAKER_Sony, "ILCE-7RM5", 0, 0,
       { 8200, -2976, -719, -4296, 12053, 2532, -429, 1282, 5774 } },
+    { LIBRAW_CAMERAMAKER_Sony, "ILCE-7RM6", 0, 0,
+      { 11765,-5595,-1192,-3689,11507,2485,51,681,5731 } },
     { LIBRAW_CAMERAMAKER_Sony, "ILCE-7RM4", 0, 0, // same CMs: ILCE-7RM4, ILCE-7RM4A
       { 7662, -2686,-660,-5240, 12965,2530, -796, 1508, 6167 } },
     { LIBRAW_CAMERAMAKER_Sony, "ILCE-7RM3", 0, 0, // same CMs: ILCE-7RM3, ILCE-7RM3A
