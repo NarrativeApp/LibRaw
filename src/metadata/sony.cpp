@@ -791,7 +791,8 @@ printf ("==>> Tag9050, len: 0x%04x, type: %s, model: =%s=, CamID: %llu, ARW vers
     sprintf(imgdata.shootinginfo.InternalBodySerial, "%06llx",
             (b88 << 40) + (b89 << 32) + (b8a << 24) + (b8b << 16) + (b8c << 8) + b8d);
 
-  } else if (imSony.group9050 == LIBRAW_SONY_Tag9050d) {
+  } else if ((imSony.group9050 == LIBRAW_SONY_Tag9050d) &&
+             (id != SonyID_ILCE_7M5)) {
     unsigned start_InternalBodySerial = 0x38;
     if (len <= start_InternalBodySerial+5) return;
     unsigned long long b38 = SonySubstitution[buf[start_InternalBodySerial]];
