@@ -157,6 +157,9 @@ extern "C"
                                              unsigned *width, unsigned *height,
                                              unsigned *channels);
   DllDef void libraw_set_jxl_decoder(libraw_jxl_decoder_callback cb);
+  /* Non-zero once a decoder is registered. libraw_get_decoder_info() reports
+     JPEG XL DNGs as unsupported until then. */
+  DllDef int libraw_have_jxl_decoder(void);
 
   DllDef const char *libraw_unpack_function_name(libraw_data_t *lr);
   DllDef int libraw_get_decoder_info(libraw_data_t *lr,

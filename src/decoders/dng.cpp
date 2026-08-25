@@ -35,6 +35,11 @@ void libraw_set_jxl_decoder(libraw_jxl_decoder_callback cb)
   s_jxl_decoder = cb;
 }
 
+int libraw_have_jxl_decoder(void)
+{
+  return s_jxl_decoder != NULL;
+}
+
 /* JPEG XL compressed DNG (compression 52546), DNG 1.7 and later.
 
    Structurally the same walk as lossy_dng_load_raw(): step through the
@@ -50,73 +55,86 @@ void LibRaw::jxl_dng_load_raw()
     throw LIBRAW_EXCEPTION_UNSUPPORTED_FORMAT;
   if (!image)
     throw LIBRAW_EXCEPTION_IO_CORRUPT;
-  if (colors < 1 || colors > 4)
+  if (colors > 4) /* image rows are ushort[4] */
     throw LIBRAW_EXCEPTION_UNSUPPORTED_FORMAT;
 
   /* The IFD being unpacked is the one the data offset points into - same
      idiom as is_floating_point(). Its `bytes` field holds the position of the
      byte-count array when there is more than one segment. */
   struct tiff_ifd_t *ifd = &tiff_ifd[0];
-  while (ifd < &tiff_ifd[tiff_nifds] &&
-         ifd->offset != data_offset)
+  while (ifd < &tiff_ifd[tiff_nifds] && ifd->offset != data_offset)
     ++ifd;
   if (ifd == &tiff_ifd[tiff_nifds])
     throw LIBRAW_EXCEPTION_IO_CORRUPT;
 
+  /* A stripped image is the same grid one segment wide, so once the segment
+     size is known the rest of the geometry is one formula for both. */
   const bool tiled = tile_length < INT_MAX;
   const unsigned seg_width = tiled ? tile_width : raw_width;
-  const unsigned seg_height = tiled ? tile_length : raw_height;
-  const unsigned across = tiled ? (raw_width + tile_width - 1) / tile_width : 1;
-
-  unsigned segments = 1;
-  if (tiled)
-    segments = across * ((raw_height + tile_length - 1) / tile_length);
-  else if (ifd->strip_offsets_count > 0)
-    segments = ifd->strip_offsets_count;
-
-  const size_t capacity = (size_t)seg_width * seg_height * colors;
-  if (!capacity)
+  const unsigned seg_height =
+      tiled ? tile_length
+            : (ifd->rows_per_strip > 0 ? (unsigned)ifd->rows_per_strip
+                                       : raw_height);
+  if (!seg_width || !seg_height || !colors)
     throw LIBRAW_EXCEPTION_UNSUPPORTED_FORMAT;
-  std::vector<ushort> pixels(capacity);
-  std::vector<unsigned char> segment;
+
+  const unsigned across = (raw_width + seg_width - 1) / seg_width;
+  const unsigned segments = across * ((raw_height + seg_height - 1) / seg_height);
+
+  /* Read the whole segment table up front: get4() moves the shared stream
+     cursor, so doing it per segment costs two extra buffered reads each and
+     interleaves badly with the payload reads. */
+  std::vector<INT64> offsets(segments), lengths(segments);
+  if (tiled)
+  {
+    for (unsigned s = 0; s < segments; s++)
+    {
+      fseek(ifp, data_offset + 4LL * s, SEEK_SET);
+      offsets[s] = get4();
+    }
+    for (unsigned s = 0; s < segments; s++)
+    {
+      fseek(ifp, ifd->bytes + 4LL * s, SEEK_SET);
+      lengths[s] = get4();
+    }
+  }
+  else if ((unsigned)ifd->strip_offsets_count >= segments &&
+           (unsigned)ifd->strip_byte_counts_count >= segments)
+  {
+    for (unsigned s = 0; s < segments; s++)
+    {
+      offsets[s] = ifd->strip_offsets[s];
+      lengths[s] = ifd->strip_byte_counts[s];
+    }
+  }
+  else if (segments == 1)
+  {
+    offsets[0] = data_offset;
+    lengths[0] = ifd->bytes;
+  }
+  else
+    throw LIBRAW_EXCEPTION_IO_CORRUPT;
 
   const INT64 fsize = ifp->size();
+  size_t widest = 0;
+  for (unsigned s = 0; s < segments; s++)
+  {
+    if (offsets[s] < 0 || lengths[s] <= 0 || offsets[s] + lengths[s] > fsize)
+      throw LIBRAW_EXCEPTION_IO_CORRUPT;
+    if ((size_t)lengths[s] > widest)
+      widest = (size_t)lengths[s];
+  }
+
+  const size_t capacity = (size_t)seg_width * seg_height * colors;
+  std::vector<ushort> pixels(capacity);
+  std::vector<unsigned char> segment(widest);
 
   for (unsigned s = 0; s < segments; s++)
   {
     checkCancel();
 
-    INT64 offset, length;
-    if (tiled)
-    {
-      /* data_offset is the tile-offset array; ifd->bytes the matching
-         byte-count array. Both are 32-bit LONG entries. */
-      fseek(ifp, data_offset + 4LL * s,
-            SEEK_SET);
-      offset = get4();
-      fseek(ifp, ifd->bytes + 4LL * s, SEEK_SET);
-      length = get4();
-    }
-    else if (ifd->strip_offsets_count > 0 && ifd->strip_byte_counts_count > 0)
-    {
-      if ((int)s >= ifd->strip_byte_counts_count)
-        throw LIBRAW_EXCEPTION_IO_CORRUPT;
-      offset = ifd->strip_offsets[s];
-      length = ifd->strip_byte_counts[s];
-    }
-    else
-    {
-      offset = data_offset;
-      length = ifd->bytes;
-    }
-
-    if (offset < 0 || length <= 0 || offset + length > fsize)
-      throw LIBRAW_EXCEPTION_IO_CORRUPT;
-
-    const size_t len = (size_t)length;
-    if (segment.size() < len)
-      segment.resize(len);
-    fseek(ifp, offset, SEEK_SET);
+    const size_t len = (size_t)lengths[s];
+    fseek(ifp, offsets[s], SEEK_SET);
     if (fread(segment.data(), 1, len, ifp) != len)
       throw LIBRAW_EXCEPTION_IO_EOF;
 
@@ -127,8 +145,8 @@ void LibRaw::jxl_dng_load_raw()
     if (dc != (unsigned)colors || dw > seg_width || dh > seg_height)
       throw LIBRAW_EXCEPTION_DECODE_JPEG;
 
-    const unsigned trow = tiled ? (s / across) * tile_length : 0;
-    const unsigned tcol = tiled ? (s % across) * tile_width : 0;
+    const unsigned trow = (s / across) * seg_height;
+    const unsigned tcol = (s % across) * seg_width;
 
     for (unsigned r = 0; r < dh; r++)
     {
