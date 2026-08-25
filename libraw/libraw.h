@@ -137,6 +137,27 @@ extern "C"
                                            void *datap);
   DllDef void libraw_set_progress_handler(libraw_data_t *, progress_callback cb,
                                           void *datap);
+
+  /* JPEG XL DNG (compression 52546).
+
+     LibRaw carries no JPEG XL decoder of its own, so decoding one is
+     delegated to a callback the host registers once, process-wide, before
+     unpacking. With no decoder registered jxl_dng_load_raw() throws
+     LIBRAW_EXCEPTION_UNSUPPORTED_FORMAT exactly as the old placeholder did,
+     so a build that never calls this keeps its present behaviour.
+
+     The callback decodes one segment (tile or strip) into `out`, which holds
+     `out_samples` 16-bit samples. Rows are written tightly packed and
+     interleaved - `*width * *channels` samples each - and the decoded
+     geometry is reported back through `width`, `height` and `channels`.
+     Returns 0 on success, non-zero to fail the unpack. */
+  typedef int (*libraw_jxl_decoder_callback)(const unsigned char *data,
+                                             size_t len, unsigned short *out,
+                                             size_t out_samples,
+                                             unsigned *width, unsigned *height,
+                                             unsigned *channels);
+  DllDef void libraw_set_jxl_decoder(libraw_jxl_decoder_callback cb);
+
   DllDef const char *libraw_unpack_function_name(libraw_data_t *lr);
   DllDef int libraw_get_decoder_info(libraw_data_t *lr,
                                      libraw_decoder_info_t *d);

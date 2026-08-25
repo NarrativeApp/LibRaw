@@ -25,10 +25,123 @@ void LibRaw::vc5_dng_load_raw_placeholder()
     	throw LIBRAW_EXCEPTION_IO_EOF; // never reached
     throw LIBRAW_EXCEPTION_UNSUPPORTED_FORMAT;
 }
-void LibRaw::jxl_dng_load_raw_placeholder()
+/* Process-wide JPEG XL decoder, registered by the host via
+   libraw_set_jxl_decoder(). NULL means no decoder, and JPEG XL DNGs stay
+   unsupported exactly as they were before this hook existed. */
+static libraw_jxl_decoder_callback s_jxl_decoder = NULL;
+
+void libraw_set_jxl_decoder(libraw_jxl_decoder_callback cb)
 {
-  // placeholder only, real decoding implemented in DNG SDK
-  throw LIBRAW_EXCEPTION_UNSUPPORTED_FORMAT;
+  s_jxl_decoder = cb;
+}
+
+/* JPEG XL compressed DNG (compression 52546), DNG 1.7 and later.
+
+   Structurally the same walk as lossy_dng_load_raw(): step through the
+   segments, decode each, and place it at its position in the tile grid. Two
+   differences. The samples are linear 16-bit, so unlike the 8-bit lossy JPEG
+   path there is no opcode-8 curve to apply. And the decoder is handed whole
+   buffers rather than a stream, so each segment's length has to come from the
+   TileByteCounts/StripByteCounts array rather than being discovered while
+   decoding. */
+void LibRaw::jxl_dng_load_raw()
+{
+  if (!s_jxl_decoder)
+    throw LIBRAW_EXCEPTION_UNSUPPORTED_FORMAT;
+  if (!image)
+    throw LIBRAW_EXCEPTION_IO_CORRUPT;
+  if (colors < 1 || colors > 4)
+    throw LIBRAW_EXCEPTION_UNSUPPORTED_FORMAT;
+
+  /* The IFD being unpacked is the one the data offset points into - same
+     idiom as is_floating_point(). Its `bytes` field holds the position of the
+     byte-count array when there is more than one segment. */
+  struct tiff_ifd_t *ifd = &tiff_ifd[0];
+  while (ifd < &tiff_ifd[tiff_nifds] &&
+         ifd->offset != data_offset)
+    ++ifd;
+  if (ifd == &tiff_ifd[tiff_nifds])
+    throw LIBRAW_EXCEPTION_IO_CORRUPT;
+
+  const bool tiled = tile_length < INT_MAX;
+  const unsigned seg_width = tiled ? tile_width : raw_width;
+  const unsigned seg_height = tiled ? tile_length : raw_height;
+  const unsigned across = tiled ? (raw_width + tile_width - 1) / tile_width : 1;
+
+  unsigned segments = 1;
+  if (tiled)
+    segments = across * ((raw_height + tile_length - 1) / tile_length);
+  else if (ifd->strip_offsets_count > 0)
+    segments = ifd->strip_offsets_count;
+
+  const size_t capacity = (size_t)seg_width * seg_height * colors;
+  if (!capacity)
+    throw LIBRAW_EXCEPTION_UNSUPPORTED_FORMAT;
+  std::vector<ushort> pixels(capacity);
+  std::vector<unsigned char> segment;
+
+  const INT64 fsize = ifp->size();
+
+  for (unsigned s = 0; s < segments; s++)
+  {
+    checkCancel();
+
+    INT64 offset, length;
+    if (tiled)
+    {
+      /* data_offset is the tile-offset array; ifd->bytes the matching
+         byte-count array. Both are 32-bit LONG entries. */
+      fseek(ifp, data_offset + 4LL * s,
+            SEEK_SET);
+      offset = get4();
+      fseek(ifp, ifd->bytes + 4LL * s, SEEK_SET);
+      length = get4();
+    }
+    else if (ifd->strip_offsets_count > 0 && ifd->strip_byte_counts_count > 0)
+    {
+      if ((int)s >= ifd->strip_byte_counts_count)
+        throw LIBRAW_EXCEPTION_IO_CORRUPT;
+      offset = ifd->strip_offsets[s];
+      length = ifd->strip_byte_counts[s];
+    }
+    else
+    {
+      offset = data_offset;
+      length = ifd->bytes;
+    }
+
+    if (offset < 0 || length <= 0 || offset + length > fsize)
+      throw LIBRAW_EXCEPTION_IO_CORRUPT;
+
+    const size_t len = (size_t)length;
+    if (segment.size() < len)
+      segment.resize(len);
+    fseek(ifp, offset, SEEK_SET);
+    if (fread(segment.data(), 1, len, ifp) != len)
+      throw LIBRAW_EXCEPTION_IO_EOF;
+
+    unsigned dw = 0, dh = 0, dc = 0;
+    if (s_jxl_decoder(segment.data(), len, pixels.data(), capacity, &dw, &dh,
+                      &dc) != 0)
+      throw LIBRAW_EXCEPTION_DECODE_JPEG;
+    if (dc != (unsigned)colors || dw > seg_width || dh > seg_height)
+      throw LIBRAW_EXCEPTION_DECODE_JPEG;
+
+    const unsigned trow = tiled ? (s / across) * tile_length : 0;
+    const unsigned tcol = tiled ? (s % across) * tile_width : 0;
+
+    for (unsigned r = 0; r < dh; r++)
+    {
+      const unsigned row = trow + r;
+      if (row >= height)
+        break;
+      const ushort *src = &pixels[(size_t)r * dw * dc];
+      for (unsigned col = 0; col < dw && tcol + col < width; col++)
+        for (unsigned c = 0; c < (unsigned)colors; c++)
+          image[(size_t)row * width + tcol + col][c] = src[col * dc + c];
+    }
+  }
+  maximum = 0xffff;
 }
 
 void LibRaw::adobe_copy_pixel(unsigned row, unsigned col, ushort **rp)
