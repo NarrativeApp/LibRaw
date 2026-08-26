@@ -399,6 +399,7 @@ void LibRaw::GetNormalizedModel()
       { SonyID_ZV_E10M2,       "ZV-E10M2"},
       { SonyID_ILME_FX2,       "ILME-FX2"},
       { SonyID_ILCE_7M5,       "ILCE-7M5"},
+      { SonyID_ILCE_7RM6,      "ILCE-7RM6"},
 };
 
   static const char *orig;
