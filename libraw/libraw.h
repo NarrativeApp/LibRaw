@@ -150,7 +150,12 @@ extern "C"
      `out_samples` 16-bit samples. Rows are written tightly packed and
      interleaved - `*width * *channels` samples each - and the decoded
      geometry is reported back through `width`, `height` and `channels`.
-     Returns 0 on success, non-zero to fail the unpack. */
+     Returns 0 on success, non-zero to fail the unpack.
+
+     Register before the first concurrent libraw_open_file(): the callback
+     pointer is a plain static with no synchronisation, so registering it
+     while another thread is unpacking is a data race. Registering the same
+     decoder repeatedly is harmless. */
   typedef int (*libraw_jxl_decoder_callback)(const unsigned char *data,
                                              size_t len, unsigned short *out,
                                              size_t out_samples,

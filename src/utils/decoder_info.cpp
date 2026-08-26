@@ -21,6 +21,9 @@ const char *LibRaw::unpack_function_name()
   return decoder_info.decoder_name;
 }
 
+/* Defined in decoders/dng.cpp, next to the callback static it reads. */
+extern "C" int libraw_internal_have_jxl_decoder(void);
+
 int LibRaw::get_decoder_info(libraw_decoder_info_t *d_info)
 {
   if (!d_info)
@@ -54,7 +57,7 @@ int LibRaw::get_decoder_info(libraw_decoder_info_t *d_info)
     /* Whether JPEG XL is decodable is a runtime question now - it depends on
        the host having registered a decoder - so ask rather than testing a
        build flag. */
-    if (!libraw_have_jxl_decoder())
+    if (!libraw_internal_have_jxl_decoder())
       d_info->decoder_flags = LIBRAW_DECODER_UNSUPPORTED_FORMAT;
   }
   else if (load_raw == &LibRaw::canon_600_load_raw)

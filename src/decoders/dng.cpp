@@ -30,12 +30,15 @@ void LibRaw::vc5_dng_load_raw_placeholder()
    unsupported exactly as they were before this hook existed. */
 static libraw_jxl_decoder_callback s_jxl_decoder = NULL;
 
-void libraw_set_jxl_decoder(libraw_jxl_decoder_callback cb)
+/* Internal accessors; the public libraw_set_jxl_decoder() /
+   libraw_have_jxl_decoder() entry points live in libraw_c_api.cpp with the
+   rest of the C API, and reach the static through these. */
+extern "C" void libraw_internal_set_jxl_decoder(libraw_jxl_decoder_callback cb)
 {
   s_jxl_decoder = cb;
 }
 
-int libraw_have_jxl_decoder(void)
+extern "C" int libraw_internal_have_jxl_decoder(void)
 {
   return s_jxl_decoder != NULL;
 }
@@ -55,7 +58,7 @@ void LibRaw::jxl_dng_load_raw()
     throw LIBRAW_EXCEPTION_UNSUPPORTED_FORMAT;
   if (!image)
     throw LIBRAW_EXCEPTION_IO_CORRUPT;
-  if (colors > 4) /* image rows are ushort[4] */
+  if (colors < 1 || colors > 4) /* image rows are ushort[4] */
     throw LIBRAW_EXCEPTION_UNSUPPORTED_FORMAT;
 
   /* The IFD being unpacked is the one the data offset points into - same
@@ -75,7 +78,7 @@ void LibRaw::jxl_dng_load_raw()
       tiled ? tile_length
             : (ifd->rows_per_strip > 0 ? (unsigned)ifd->rows_per_strip
                                        : raw_height);
-  if (!seg_width || !seg_height || !colors)
+  if (!seg_width || !seg_height)
     throw LIBRAW_EXCEPTION_UNSUPPORTED_FORMAT;
 
   const unsigned across = (raw_width + seg_width - 1) / seg_width;
@@ -87,16 +90,12 @@ void LibRaw::jxl_dng_load_raw()
   std::vector<INT64> offsets(segments), lengths(segments);
   if (tiled)
   {
+    fseek(ifp, data_offset, SEEK_SET);
     for (unsigned s = 0; s < segments; s++)
-    {
-      fseek(ifp, data_offset + 4LL * s, SEEK_SET);
       offsets[s] = get4();
-    }
+    fseek(ifp, ifd->bytes, SEEK_SET);
     for (unsigned s = 0; s < segments; s++)
-    {
-      fseek(ifp, ifd->bytes + 4LL * s, SEEK_SET);
       lengths[s] = get4();
-    }
   }
   else if ((unsigned)ifd->strip_offsets_count >= segments &&
            (unsigned)ifd->strip_byte_counts_count >= segments)
@@ -144,6 +143,7 @@ void LibRaw::jxl_dng_load_raw()
       throw LIBRAW_EXCEPTION_DECODE_JPEG;
     if (dc != (unsigned)colors || dw > seg_width || dh > seg_height)
       throw LIBRAW_EXCEPTION_DECODE_JPEG;
+    const unsigned nc = (unsigned)colors; /* == dc, checked above */
 
     const unsigned trow = (s / across) * seg_height;
     const unsigned tcol = (s % across) * seg_width;
@@ -153,10 +153,11 @@ void LibRaw::jxl_dng_load_raw()
       const unsigned row = trow + r;
       if (row >= height)
         break;
-      const ushort *src = &pixels[(size_t)r * dw * dc];
+      const ushort *src = &pixels[(size_t)r * dw * nc];
+      ushort(*dst)[4] = &image[(size_t)row * width + tcol];
       for (unsigned col = 0; col < dw && tcol + col < width; col++)
-        for (unsigned c = 0; c < (unsigned)colors; c++)
-          image[(size_t)row * width + tcol + col][c] = src[col * dc + c];
+        for (unsigned c = 0; c < nc; c++)
+          dst[col][c] = src[col * nc + c];
     }
   }
   maximum = 0xffff;

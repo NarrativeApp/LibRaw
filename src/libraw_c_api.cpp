@@ -469,6 +469,21 @@ extern "C"
     return lr->color.maximum;
   }
 
+  /* The callback static lives in decoders/dng.cpp, next to the decoder that
+     uses it; these reach it without exporting the static itself. */
+  void libraw_internal_set_jxl_decoder(libraw_jxl_decoder_callback cb);
+  int libraw_internal_have_jxl_decoder(void);
+
+  DllDef void libraw_set_jxl_decoder(libraw_jxl_decoder_callback cb)
+  {
+    libraw_internal_set_jxl_decoder(cb);
+  }
+
+  DllDef int libraw_have_jxl_decoder(void)
+  {
+    return libraw_internal_have_jxl_decoder();
+  }
+
 #ifdef __cplusplus
 }
 #endif
