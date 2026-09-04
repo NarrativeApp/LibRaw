@@ -158,7 +158,14 @@ void LibRaw::jxl_dng_load_raw()
       widest = (size_t)lengths[s];
   }
 
-  const size_t capacity = (size_t)seg_width * seg_height * tiff_samples;
+  /* A tile is padded out to a multiple of 16 in each direction and comes back
+     from the decoder at that padded size. Usually TileWidth and TileLength
+     already say so, but tiff.cpp zeroes both for a single-tile IFD, which
+     collapses the geometry above onto the frame - and a frame need not be a
+     multiple of 16. Leave room for the padding either way rather than handing
+     the decoder a buffer its output cannot fit into. */
+  const size_t capacity = (size_t)((seg_width + 15) & ~15u) *
+                          ((seg_height + 15) & ~15u) * tiff_samples;
   std::vector<ushort> pixels(capacity);
   std::vector<unsigned char> segment(widest);
 
@@ -177,8 +184,11 @@ void LibRaw::jxl_dng_load_raw()
       throw LIBRAW_EXCEPTION_DECODE_JPEG;
     /* The codestream carries one channel per TIFF sample - one for a CFA
        mosaic, three for a demosaiced LinearRaw frame - which is also what
-       adobe_copy_pixel() consumes per pixel. */
-    if (dc != (unsigned)tiff_samples || dw > seg_width || dh > seg_height)
+       adobe_copy_pixel() consumes per pixel. The geometry only has to fit the
+       buffer the decoder was given: a padded tile legitimately overhangs the
+       frame, and adobe_copy_pixel() drops the overhang. */
+    if (dc != (unsigned)tiff_samples || !dw || !dh ||
+        (size_t)dw * dh * dc > capacity)
       throw LIBRAW_EXCEPTION_DECODE_JPEG;
     const unsigned nc = (unsigned)tiff_samples; /* == dc, checked above */
 
