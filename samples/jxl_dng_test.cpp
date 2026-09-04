@@ -210,6 +210,35 @@ public:
     tags.push_back(t);
   }
 
+  /* An OpcodeList2 holding one degree-1 MapPolynomial per plane, all with
+     the same coefficients. Big-endian throughout, as the DNG spec requires
+     for opcode lists. */
+  void add_map_polynomials(unsigned planes, double c0, double c1,
+                           unsigned height, unsigned width)
+  {
+    std::vector<unsigned char> b;
+    put4be(b, planes);
+    for (unsigned p = 0; p < planes; p++)
+    {
+      put4be(b, 8);      /* MapPolynomial */
+      put4be(b, 0x01030000); /* DNG version the opcode needs */
+      put4be(b, 0);      /* flags */
+      put4be(b, 36 + 16); /* parameter bytes: 9 longs + 2 doubles */
+      put4be(b, 0);      /* Top */
+      put4be(b, 0);      /* Left */
+      put4be(b, height); /* Bottom */
+      put4be(b, width);  /* Right */
+      put4be(b, p);      /* Plane */
+      put4be(b, 1);      /* Planes */
+      put4be(b, 1);      /* RowPitch */
+      put4be(b, 1);      /* ColPitch */
+      put4be(b, 1);      /* Degree */
+      put8be(b, c0);
+      put8be(b, c1);
+    }
+    add_byte(0xc741, b);
+  }
+
   /* Segments are added before write(); their offsets are patched into the
      tags named by segment_offsets_tag / segment_counts_tag. */
   void add_segment(const std::vector<unsigned char> &bytes)
@@ -290,6 +319,21 @@ public:
   }
 
 private:
+  static void put4be(std::vector<unsigned char> &b, unsigned v)
+  {
+    b.push_back((unsigned char)(v >> 24));
+    b.push_back((unsigned char)(v >> 16));
+    b.push_back((unsigned char)(v >> 8));
+    b.push_back((unsigned char)v);
+  }
+  static void put8be(std::vector<unsigned char> &b, double d)
+  {
+    unsigned char raw[8];
+    memcpy(raw, &d, 8);
+    /* host is little-endian on every platform this runs on */
+    for (int i = 7; i >= 0; i--)
+      b.push_back(raw[i]);
+  }
   static void put2(unsigned char *p, unsigned v)
   {
     p[0] = (unsigned char)(v & 0xff);
@@ -629,6 +673,51 @@ static void test_linearization_table()
     }
 }
 
+/* A lossy LinearRaw frame carries a MapPolynomial per plane in OpcodeList2,
+   a gamma-like encoding of the samples that has to be undone on the way in
+   - lossy JPEG DNGs get this in lossy_dng_load_raw(), and without it a lossy
+   JPEG XL frame renders near white. A degree-1 polynomial with slope 0.5
+   makes the expected value obvious: every sample halved, in the file's own
+   scale. */
+static void test_map_polynomial()
+{
+  g_case = "map_polynomial";
+  const unsigned W = 64, H = 32;
+  DngWriter w;
+  add_common_tags(w, W, H, 3, 34892, 65535);
+  w.add_long(0x0116, std::vector<unsigned>(1, H));
+  w.add_map_polynomials(3, 0.0, 0.5, H, W);
+  w.add_segment(fake_segment(W, H, 3, 0, 0));
+  const std::string path = tmp_path("map_polynomial");
+  if (!w.write(path, 0x0111, 0x0117))
+    return fail("could not write %s", path.c_str());
+
+  LibRaw p;
+  CHECK(p.open_file(path.c_str()) == LIBRAW_SUCCESS, "open_file failed");
+  const int rc = p.unpack();
+  CHECK(rc == LIBRAW_SUCCESS, "unpack returned %s", LibRaw::strerror(rc));
+  if (rc != LIBRAW_SUCCESS || !p.imgdata.rawdata.color4_image)
+    return;
+  const libraw_image_sizes_t &S = p.imgdata.rawdata.sizes;
+  unsigned bad = 0;
+  for (unsigned r = 0; r < H && bad < 4; r++)
+    for (unsigned c = 0; c < W && bad < 4; c++)
+      for (unsigned ch = 0; ch < 3 && bad < 4; ch++)
+      {
+        const unsigned short raw = pattern(r, c, ch);
+        const unsigned short want = (unsigned short)(0.5 * raw + 0.5);
+        const unsigned short got =
+            p.imgdata.rawdata.color4_image[r * S.raw_width + c][ch];
+        if (got != want)
+        {
+          fail("pixel (%u,%u,%u) = %u, expected %u (raw %u through the "
+               "polynomial)",
+               r, c, ch, got, want, raw);
+          bad++;
+        }
+      }
+}
+
 /* One tile, padded out to a multiple of 16 as TIFF requires. tiff.cpp zeroes
    TileWidth/TileLength for a single-tile IFD, so the geometry collapses onto
    the frame size - the decoder still has to be given room for the padding. */
@@ -846,6 +935,7 @@ int main()
       {"linear_interleaved", test_linear_interleaved},
       {"linear_tiled_margins", test_linear_tiled_margins},
       {"linearization_table", test_linearization_table},
+      {"map_polynomial", test_map_polynomial},
       {"padded_single_tile", test_padded_single_tile},
       {"huge_rows_per_strip", test_huge_rows_per_strip},
       {"degenerate_tile_size", test_degenerate_tile_size},

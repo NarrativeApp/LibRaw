@@ -185,6 +185,38 @@ void LibRaw::jxl_dng_load_raw()
   std::vector<ushort> pixels(capacity);
   std::vector<unsigned char> segment(widest);
 
+  /* A lossy JPEG XL DNG stores its samples through the same per-plane
+     MapPolynomial as a lossy JPEG one - a gamma-like encoding that
+     OpcodeList2 undoes, without which the frame renders near white.
+     lossy_dng_load_raw() evaluates it over 8-bit samples; these are 16-bit
+     in the file's own scale, so it is evaluated over 0..maximum and the
+     result kept in that scale. One table per plane, identity where a plane
+     has no opcode. */
+  std::vector<ushort> polytab;
+  {
+    double coeff[4][9];
+    int deg[4];
+    if (dng_map_polynomials(coeff, deg) > 0)
+    {
+      const unsigned maxv = maximum ? maximum : 0xffff;
+      polytab.assign(4 * 65536, 0);
+      for (unsigned c = 0; c < 4; c++)
+        for (unsigned v = 0; v < 65536; v++)
+        {
+          double out = v;
+          if (deg[c] >= 0)
+          {
+            const double x = MIN(v, maxv) / (double)maxv;
+            double tot = 0;
+            for (int j = 0; j <= deg[c]; j++)
+              tot += coeff[c][j] * pow(x, j);
+            out = tot * maxv;
+          }
+          polytab[c * 65536 + v] = (ushort)LIM((long)(out + 0.5), 0, 65535);
+        }
+    }
+  }
+
   for (unsigned s = 0; s < segments; s++)
   {
     checkCancel();
@@ -220,6 +252,9 @@ void LibRaw::jxl_dng_load_raw()
          raw frame, and unpack() applies the margins once the whole image is
          in. */
       ushort *rp = &pixels[(size_t)r * dw * nc];
+      if (!polytab.empty())
+        for (unsigned i = 0; i < dw * nc; i++)
+          rp[i] = polytab[(i % nc) * 65536 + rp[i]];
       if (!interleaved)
       {
         for (unsigned col = 0; col < dw; col++)
@@ -397,6 +432,54 @@ static void jpegErrorExit_d(j_common_ptr /*cinfo*/)
 {
   throw LIBRAW_EXCEPTION_DECODE_JPEG;
 }
+#endif
+
+/* The MapPolynomial opcodes (id 8) of the OpcodeList2 at meta_offset, one
+   per plane: a lossy DNG stores its samples through a gamma-like curve and
+   this is what undoes it. Returns how many planes carry one; deg[] is -1 for
+   the rest. The lossy JPEG and JPEG XL decoders share the parse and evaluate
+   the polynomial over their own sample ranges. */
+int LibRaw::dng_map_polynomials(double coeff[4][9], int deg[4])
+{
+  for (int c = 0; c < 4; c++)
+    deg[c] = -1;
+  if (!meta_offset)
+    return 0;
+
+  const unsigned sorder = order;
+  int found = 0;
+  fseek(ifp, meta_offset, SEEK_SET);
+  order = 0x4d4d;
+  unsigned ntags = get4();
+  while (ntags--)
+  {
+    const unsigned opcode = get4();
+    get4(); /* version */
+    get4(); /* flags */
+    if (opcode != 8)
+    {
+      fseek(ifp, get4(), SEEK_CUR); /* byte count, then the body */
+      continue;
+    }
+    fseek(ifp, 20, SEEK_CUR); /* byte count, Top, Left, Bottom, Right */
+    const unsigned c = get4();
+    if (c > 3)
+      break;
+    fseek(ifp, 12, SEEK_CUR); /* Planes, RowPitch, ColPitch */
+    const unsigned d = get4();
+    if (d > 8)
+      break;
+    for (unsigned i = 0; i <= d; i++)
+      coeff[c][i] = getreal(LIBRAW_EXIFTAG_TYPE_DOUBLE);
+    deg[c] = (int)d;
+    found++;
+  }
+  order = sorder;
+  return found;
+}
+
+#ifdef NO_JPEG
+#else
 
 void LibRaw::lossy_dng_load_raw()
 {
@@ -404,43 +487,30 @@ void LibRaw::lossy_dng_load_raw()
     throw LIBRAW_EXCEPTION_IO_CORRUPT;
   struct jpeg_decompress_struct cinfo;
 
-  unsigned sorder = order, ntags, opcode, deg, i, j, c;
+  unsigned i, j, c;
   unsigned trow = 0, tcol = 0, row, col;
   INT64 save = data_offset - 4;
   ushort cur[4][256];
-  double coeff[9], tot;
+  double coeff[4][9], tot;
+  int deg[4];
 
-  if (meta_offset)
+  if (dng_map_polynomials(coeff, deg) > 0)
   {
-    fseek(ifp, meta_offset, SEEK_SET);
-    order = 0x4d4d;
-    ntags = get4();
-    while (ntags--)
-    {
-      opcode = get4();
-      get4();
-      get4();
-      if (opcode != 8)
-      {
-        fseek(ifp, get4(), SEEK_CUR);
-        continue;
-      }
-      fseek(ifp, 20, SEEK_CUR);
-      if ((c = get4()) > 3)
-        break;
-      fseek(ifp, 12, SEEK_CUR);
-      if ((deg = get4()) > 8)
-        break;
-      for (i = 0; i <= deg && i < 9; i++)
-        coeff[i] = getreal(LIBRAW_EXIFTAG_TYPE_DOUBLE);
+    /* Samples are 8-bit here, so the curve is evaluated over 0..255 and
+       lands on the full 16-bit range identify() set as maximum. A plane
+       without an opcode is left as it came. */
+    for (c = 0; c < 4; c++)
       for (i = 0; i < 256; i++)
       {
-        for (tot = j = 0; j <= deg; j++)
-          tot += coeff[j] * pow(i / 255.0, (int)j);
+        if (deg[c] < 0)
+        {
+          cur[c][i] = (ushort)(i * 257);
+          continue;
+        }
+        for (tot = j = 0; (int)j <= deg[c]; j++)
+          tot += coeff[c][j] * pow(i / 255.0, (int)j);
         cur[c][i] = (ushort)(tot * 0xffff);
       }
-    }
-    order = sorder;
   }
   else
   {

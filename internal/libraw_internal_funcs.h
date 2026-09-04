@@ -174,6 +174,7 @@ it under the terms of the one of two licenses as you choose:
     void        packed_tiled_dng_load_raw();
     void        uncompressed_fp_dng_load_raw();
 	void        lossy_dng_load_raw();
+	int         dng_map_polynomials(double coeff[4][9], int deg[4]);
 //void        adobe_dng_load_raw_nc();
 
 // Pentax
