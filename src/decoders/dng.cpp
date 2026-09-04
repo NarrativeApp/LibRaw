@@ -88,18 +88,30 @@ void LibRaw::jxl_dng_load_raw()
     throw LIBRAW_EXCEPTION_IO_CORRUPT;
 
   /* A stripped image is the same grid one segment wide, so once the segment
-     size is known the rest of the geometry is one formula for both. */
+     size is known the rest of the geometry is one formula for both.
+
+     Both sources are unvalidated file data, so clamp before deriving anything
+     from them. RowsPerStrip past the frame height is a common way of saying
+     "one strip" - 65535 is a favourite - and taken literally it would size
+     the segment buffer from the tag rather than from the image. */
   const bool tiled = tile_length < INT_MAX;
-  const unsigned seg_width = tiled ? tile_width : raw_width;
+  const unsigned seg_width = tiled ? MIN(tile_width, raw_width) : raw_width;
   const unsigned seg_height =
-      tiled ? tile_length
-            : (ifd->rows_per_strip > 0 ? (unsigned)ifd->rows_per_strip
-                                       : raw_height);
+      tiled ? MIN(tile_length, raw_height)
+            : (ifd->rows_per_strip > 0
+                   ? MIN((unsigned)ifd->rows_per_strip, raw_height)
+                   : raw_height);
   if (!seg_width || !seg_height)
     throw LIBRAW_EXCEPTION_UNSUPPORTED_FORMAT;
 
   const unsigned across = (raw_width + seg_width - 1) / seg_width;
   const unsigned segments = across * ((raw_height + seg_height - 1) / seg_height);
+  /* A degenerate tile size turns into a segment count bounded only by the
+     frame size identify() permits, and the table below is read - and
+     allocated - before any of the offsets can be checked against the file.
+     Cap it the way tile_stripe_data_t::init() does. */
+  if (segments < 1 || segments > 1000000)
+    throw LIBRAW_EXCEPTION_IO_CORRUPT;
 
   /* Read the whole segment table up front: get4() moves the shared stream
      cursor, so doing it per segment costs two extra buffered reads each and
@@ -107,6 +119,11 @@ void LibRaw::jxl_dng_load_raw()
   std::vector<INT64> offsets(segments), lengths(segments);
   if (tiled)
   {
+    /* `bytes` is the position of the TileByteCounts array. Zero means the tag
+       was absent, and reading lengths from offset zero would produce the TIFF
+       header rather than byte counts. */
+    if (ifd->bytes <= 0)
+      throw LIBRAW_EXCEPTION_IO_CORRUPT;
     fseek(ifp, data_offset, SEEK_SET);
     for (unsigned s = 0; s < segments; s++)
       offsets[s] = get4();
