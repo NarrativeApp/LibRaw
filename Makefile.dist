@@ -125,6 +125,7 @@ library: lib/libraw.a lib/libraw_r.a
 
 all_samples: bin/raw-identify bin/simple_dcraw  bin/dcraw_emu bin/dcraw_half bin/half_mt bin/mem_image \
              bin/unprocessed_raw bin/4channels bin/multirender_test bin/postprocessing_benchmark \
+             bin/jxl_dng_test \
 	     bin/rawtextdump
 
 install: library
@@ -156,6 +157,9 @@ bin/rawtextdump: lib/libraw.a samples/rawtextdump.cpp
 
 bin/simple_dcraw: lib/libraw.a samples/simple_dcraw.cpp
 	${CXX} -DLIBRAW_NOTHREADS   ${CFLAGS} -o bin/simple_dcraw samples/simple_dcraw.cpp -L./lib -lraw  -lm  ${LDADD}
+
+bin/jxl_dng_test: lib/libraw.a samples/jxl_dng_test.cpp
+	${CXX} -DLIBRAW_NOTHREADS   ${CFLAGS} -o bin/jxl_dng_test samples/jxl_dng_test.cpp -L./lib -lraw  -lm  ${LDADD}
 
 bin/multirender_test: lib/libraw.a samples/multirender_test.cpp
 	${CXX} -DLIBRAW_NOTHREADS   ${CFLAGS} -o bin/multirender_test samples/multirender_test.cpp -L./lib -lraw  -lm  ${LDADD}

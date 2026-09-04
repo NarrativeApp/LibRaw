@@ -48,11 +48,19 @@ int LibRaw::get_decoder_info(libraw_decoder_info_t *d_info)
     d_info->decoder_flags = LIBRAW_DECODER_UNSUPPORTED_FORMAT;
 #endif
   }
-  else if (load_raw == &LibRaw::jxl_dng_load_raw_placeholder)
+  else if (load_raw == &LibRaw::jxl_dng_load_raw)
   {
-    d_info->decoder_name = "jxl_dng_load_raw_placeholder()";
-#ifndef USE_DNGSDK
-    d_info->decoder_flags = LIBRAW_DECODER_UNSUPPORTED_FORMAT;
+    d_info->decoder_name = "jxl_dng_load_raw()";
+    d_info->decoder_flags =
+        LIBRAW_DECODER_HASCURVE | LIBRAW_DECODER_ADOBECOPYPIXEL;
+#if !(defined(USE_DNGSDK) && defined(qDNGSupportJXL))
+    /* Whether JPEG XL is decodable is a runtime question now - it depends on
+       the host having registered a decoder - so ask rather than testing a
+       build flag. A DNG SDK build that supports JPEG XL is the exception:
+       there unpack() reaches try_dngsdk() before load_raw, so the file
+       decodes with or without a host decoder. */
+    if (!haveJxlDecoder())
+      d_info->decoder_flags = LIBRAW_DECODER_UNSUPPORTED_FORMAT;
 #endif
   }
   else if (load_raw == &LibRaw::canon_600_load_raw)

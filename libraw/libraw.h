@@ -137,6 +137,44 @@ extern "C"
                                            void *datap);
   DllDef void libraw_set_progress_handler(libraw_data_t *, progress_callback cb,
                                           void *datap);
+
+  /* JPEG XL DNG (compression 52546).
+
+     LibRaw carries no JPEG XL decoder of its own, so decoding one is
+     delegated to a callback the host registers once, process-wide, before
+     unpacking. With no decoder registered jxl_dng_load_raw() throws
+     LIBRAW_EXCEPTION_UNSUPPORTED_FORMAT exactly as the old placeholder did,
+     so a build that never calls this keeps its present behaviour.
+
+     The callback decodes one segment (tile or strip) into `out`, which holds
+     `out_samples` 16-bit samples. Rows are written tightly packed and
+     interleaved - `*width * *channels` samples each - and the decoded
+     geometry is reported back through `width`, `height` and `channels`.
+     Returns 0 on success, non-zero to fail the unpack.
+
+     `*channels` must come back equal to the file's SamplesPerPixel: one for a
+     CFA mosaic, three for a demosaiced LinearRaw frame. `*width` and
+     `*height` may exceed the frame, since a tile is padded out to a multiple
+     of 16 - `out_samples` allows for that, and LibRaw drops the overhang.
+
+     Samples are passed through unscaled, in whatever range the codestream
+     carries. LibRaw applies the file's LinearizationTable and reads its black
+     and white levels from the DNG tags, so the decoder must not normalise.
+
+     Register before the first concurrent libraw_open_file(): the callback
+     pointer is a plain static with no synchronisation, so registering it
+     while another thread is unpacking is a data race. Registering the same
+     decoder repeatedly is harmless. */
+  typedef int (*libraw_jxl_decoder_callback)(const unsigned char *data,
+                                             size_t len, unsigned short *out,
+                                             size_t out_samples,
+                                             unsigned *width, unsigned *height,
+                                             unsigned *channels);
+  DllDef void libraw_set_jxl_decoder(libraw_jxl_decoder_callback cb);
+  /* Non-zero once a decoder is registered. libraw_get_decoder_info() reports
+     JPEG XL DNGs as unsupported until then. */
+  DllDef int libraw_have_jxl_decoder(void);
+
   DllDef const char *libraw_unpack_function_name(libraw_data_t *lr);
   DllDef int libraw_get_decoder_info(libraw_data_t *lr,
                                      libraw_decoder_info_t *d);
@@ -268,6 +306,12 @@ public:
   static int cameraCount();
   static const char *strprogress(enum LibRaw_progress);
   static const char *strerror(int p);
+
+  /* JPEG XL DNG decoder hook; see libraw_set_jxl_decoder() above for the
+     contract. Process-wide rather than per-instance, so it is a static
+     member - the C entry points are thin wrappers over these. */
+  static void setJxlDecoder(libraw_jxl_decoder_callback cb);
+  static int haveJxlDecoder();
   /* dcraw emulation */
   int dcraw_ppm_tiff_writer(const char *filename);
   int dcraw_thumb_writer(const char *fname);

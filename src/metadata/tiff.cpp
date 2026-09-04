@@ -1693,6 +1693,12 @@ int LibRaw::parse_tiff_ifd(INT64 base)
         ((int *)mask)[i] = getint(type);
       black = 0;
       break;
+    case 0xc71f: /* 50975, RowInterleaveFactor */
+      tiff_ifd[ifd].row_interleave = getint(type);
+      break;
+    case 0xcd43: /* 52547, ColumnInterleaveFactor (DNG 1.7.1) */
+      tiff_ifd[ifd].col_interleave = getint(type);
+      break;
     case 0xc71a: /* 50970, PreviewColorSpace */
       tiff_ifd[ifd].dng_levels.parsedfields |= LIBRAW_DNGFM_PREVIEWCS;
       tiff_ifd[ifd].dng_levels.preview_colorspace = getint(type);

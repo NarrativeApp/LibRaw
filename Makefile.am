@@ -95,7 +95,8 @@ bin_PROGRAMS =	bin/raw-identify \
 		bin/half_mt \
 		bin/multirender_test \
 		bin/postprocessing_benchmark \
-		bin/dcraw_emu
+		bin/dcraw_emu \
+		bin/jxl_dng_test
 endif
 
 bin_raw_identify_SOURCES = samples/raw-identify.cpp
@@ -141,3 +142,7 @@ bin_half_mt_LDADD = lib/libraw_r.la
 bin_dcraw_emu_SOURCES = samples/dcraw_emu.cpp
 bin_dcraw_emu_CPPFLAGS = $(lib_libraw_a_CPPFLAGS)
 bin_dcraw_emu_LDADD = lib/libraw.la
+
+bin_jxl_dng_test_SOURCES = samples/jxl_dng_test.cpp
+bin_jxl_dng_test_CPPFLAGS = $(lib_libraw_a_CPPFLAGS)
+bin_jxl_dng_test_LDADD = lib/libraw.la

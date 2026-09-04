@@ -1019,7 +1019,7 @@ void LibRaw::identify()
         load_raw = &LibRaw::vc5_dng_load_raw_placeholder;
         break;
     case 52546:
-      load_raw = &LibRaw::jxl_dng_load_raw_placeholder;
+      load_raw = &LibRaw::jxl_dng_load_raw;
       break;
     case 34892:
       load_raw = &LibRaw::lossy_dng_load_raw;

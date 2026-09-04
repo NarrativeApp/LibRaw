@@ -241,6 +241,7 @@ struct tiff_ifd_t
   int t_fuji_width;
   float t_shutter;
   /* Per-IFD DNG fields */
+  int row_interleave, col_interleave; /* RowInterleaveFactor, ColumnInterleaveFactor; 0 = unset (1) */
   INT64 opcode2_offset;
   INT64 lineartable_offset;
   int lineartable_len;
