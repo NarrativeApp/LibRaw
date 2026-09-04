@@ -37,6 +37,20 @@ static unsigned short pattern(unsigned row, unsigned col, unsigned ch)
                           0x3fffu);
 }
 
+/* With RowInterleaveFactor / ColumnInterleaveFactor set, the stored image is
+   a grid of subimages each holding every Fth row / column: subimage k holds
+   the rows congruent to k mod F, stacked in order. The stub emits pattern()
+   over the stored image's coordinates, so the value expected at image
+   (row, col) is the pattern at the stored position it came from. */
+static unsigned short stored_expected(unsigned row, unsigned col, unsigned W,
+                                      unsigned H, unsigned rf, unsigned cf,
+                                      unsigned ch)
+{
+  const unsigned sub_w = (W + cf - 1) / cf, sub_h = (H + rf - 1) / rf;
+  return pattern(row / rf + (row % rf) * sub_h, col / cf + (col % cf) * sub_w,
+                 ch);
+}
+
 /* ------------------------------------------------------------------ */
 /* The stub decoder, and the fake codestream it reads.                 */
 /* ------------------------------------------------------------------ */
@@ -331,6 +345,16 @@ static void add_common_tags(DngWriter &w, unsigned width, unsigned height,
   w.add_srational(0xc621, std::vector<int>(cm, cm + 9), 10000);
 }
 
+/* RowInterleaveFactor / ColumnInterleaveFactor; 1 means leave the tag out,
+   as a writer would. */
+static void add_interleave(DngWriter &w, unsigned rf, unsigned cf)
+{
+  if (rf > 1)
+    w.add_long(0xc71f, std::vector<unsigned>(1, rf));
+  if (cf > 1)
+    w.add_long(0xcd43, std::vector<unsigned>(1, cf));
+}
+
 /* ------------------------------------------------------------------ */
 /* Assertions                                                          */
 /* ------------------------------------------------------------------ */
@@ -371,7 +395,8 @@ static std::string tmp_path(const char *name)
 
 /* A CFA mosaic frame, the shape DNG Converter's -losslessJXL produces from a
    camera raw. unpack() allocates raw_image rather than image for it, so the
-   decoder has to write through adobe_copy_pixel() to reach the right buffer.
+   decoder has to write through adobe_copy_pixel() to reach the right buffer,
+   and the samples arrive as 2x2 phase planes that have to be re-interleaved.
    Striped, several strips, so the segment walk is exercised too. */
 static void test_cfa_striped()
 {
@@ -379,6 +404,7 @@ static void test_cfa_striped()
   const unsigned W = 64, H = 48, ROWS_PER_STRIP = 16;
   DngWriter w;
   add_common_tags(w, W, H, 1, 32803, 16383);
+  add_interleave(w, 2, 2);
   w.add_long(0x0116, std::vector<unsigned>(1, ROWS_PER_STRIP));
   for (unsigned trow = 0; trow < H; trow += ROWS_PER_STRIP)
     w.add_segment(fake_segment(W, ROWS_PER_STRIP, 1, trow, 0));
@@ -404,9 +430,10 @@ static void test_cfa_striped()
     for (unsigned c = 0; c < W && bad < 4; c++)
     {
       const unsigned short got = p.imgdata.rawdata.raw_image[r * S.raw_width + c];
-      if (got != pattern(r, c, 0))
+      if (got != stored_expected(r, c, W, H, 2, 2, 0))
       {
-        fail("pixel (%u,%u) = %u, expected %u", r, c, got, pattern(r, c, 0));
+        fail("pixel (%u,%u) = %u, expected %u", r, c, got,
+             stored_expected(r, c, W, H, 2, 2, 0));
         bad++;
       }
     }
@@ -414,6 +441,94 @@ static void test_cfa_striped()
   CHECK(p.imgdata.rawdata.color.maximum == 16383,
         "maximum = %u, expected the file's WhiteLevel 16383",
         p.imgdata.rawdata.color.maximum);
+}
+
+/* Shared body for the interleave geometry cases: every in-frame pixel must
+   come back as the sample stored at its interleaved position. */
+static void check_interleaved_frame(const char *name, unsigned W, unsigned H,
+                                    unsigned samples, unsigned rf,
+                                    unsigned cf, unsigned tile_w,
+                                    unsigned tile_h)
+{
+  DngWriter w;
+  add_common_tags(w, W, H, samples, samples == 1 ? 32803 : 34892,
+                  samples == 1 ? 16383 : 65535);
+  add_interleave(w, rf, cf);
+  w.add_long(0x0142, std::vector<unsigned>(1, tile_w));
+  w.add_long(0x0143, std::vector<unsigned>(1, tile_h));
+  for (unsigned trow = 0; trow < H; trow += tile_h)
+    for (unsigned tcol = 0; tcol < W; tcol += tile_w)
+      w.add_segment(fake_segment(tile_w, tile_h, samples, trow, tcol));
+  const std::string path = tmp_path(name);
+  if (!w.write(path, 0x0144, 0x0145))
+    return fail("could not write %s", path.c_str());
+
+  LibRaw p;
+  CHECK(p.open_file(path.c_str()) == LIBRAW_SUCCESS, "open_file failed");
+  const int rc = p.unpack();
+  CHECK(rc == LIBRAW_SUCCESS, "unpack returned %s", LibRaw::strerror(rc));
+  if (rc != LIBRAW_SUCCESS)
+    return;
+  const libraw_image_sizes_t &S = p.imgdata.rawdata.sizes;
+  unsigned bad = 0;
+  for (unsigned r = 0; r < H && bad < 4; r++)
+    for (unsigned c = 0; c < W && bad < 4; c++)
+      for (unsigned ch = 0; ch < samples && bad < 4; ch++)
+      {
+        const unsigned short got =
+            samples == 1
+                ? p.imgdata.rawdata.raw_image[r * S.raw_width + c]
+                : p.imgdata.rawdata.color4_image[r * S.raw_width + c][ch];
+        const unsigned short want = stored_expected(r, c, W, H, rf, cf, ch);
+        if (got != want)
+        {
+          fail("pixel (%u,%u,%u) = %u, expected %u", r, c, ch, got, want);
+          bad++;
+        }
+      }
+}
+
+/* No interleave tags: a CFA mosaic stored as a mosaic, which the identity
+   map has to leave alone. The shape a writer that does not use the tags
+   produces. */
+static void test_cfa_not_interleaved()
+{
+  g_case = "cfa_not_interleaved";
+  check_interleaved_frame("cfa_plain", 64, 48, 1, 1, 1, 32, 32);
+}
+
+/* Tiles that straddle the subimage boundaries: 48-wide tiles over 32-wide
+   subimages, 32-tall tiles over 24-tall, so every tile but the first holds
+   samples from two or four of them. This is the shape DNG Converter
+   produces - its tile size is chosen without regard to the subimages. */
+static void test_cfa_tiles_straddle_planes()
+{
+  g_case = "cfa_tiles_straddle_planes";
+  check_interleaved_frame("cfa_straddle", 64, 48, 1, 2, 2, 48, 32);
+}
+
+/* An odd-sized frame: subimages are ceil(W/F) x ceil(H/F), so the later
+   ones have a column and a row of padding that map outside the frame and
+   must be dropped rather than placed. */
+static void test_cfa_odd_frame()
+{
+  g_case = "cfa_odd_frame";
+  check_interleaved_frame("cfa_odd", 65, 47, 1, 2, 2, 32, 32);
+}
+
+/* The tags are independent: rows only, three fields. */
+static void test_row_interleave_only()
+{
+  g_case = "row_interleave_only";
+  check_interleaved_frame("rows_only", 64, 48, 1, 3, 1, 64, 16);
+}
+
+/* Nothing ties interleaving to CFA data: a three-sample LinearRaw frame
+   with both factors set has every sample of a pixel moved together. */
+static void test_linear_interleaved()
+{
+  g_case = "linear_interleaved";
+  check_interleaved_frame("linear_interleaved", 64, 48, 3, 2, 2, 32, 32);
 }
 
 /* A demosaiced LinearRaw frame with an ActiveArea, tiled. The margins have to
@@ -724,6 +839,11 @@ int main()
     void (*fn)();
   } cases[] = {
       {"cfa_striped", test_cfa_striped},
+      {"cfa_not_interleaved", test_cfa_not_interleaved},
+      {"cfa_tiles_straddle_planes", test_cfa_tiles_straddle_planes},
+      {"cfa_odd_frame", test_cfa_odd_frame},
+      {"row_interleave_only", test_row_interleave_only},
+      {"linear_interleaved", test_linear_interleaved},
       {"linear_tiled_margins", test_linear_tiled_margins},
       {"linearization_table", test_linearization_table},
       {"padded_single_tile", test_padded_single_tile},

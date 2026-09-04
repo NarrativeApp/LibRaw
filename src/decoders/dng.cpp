@@ -78,6 +78,7 @@ void LibRaw::jxl_dng_load_raw()
   if (is_floating_point())
     throw LIBRAW_EXCEPTION_UNSUPPORTED_FORMAT;
 
+
   /* The IFD being unpacked is the one the data offset points into - same
      idiom as is_floating_point(). Its `bytes` field holds the position of the
      byte-count array when there is more than one segment. */
@@ -86,6 +87,21 @@ void LibRaw::jxl_dng_load_raw()
     ++ifd;
   if (ifd == &tiff_ifd[tiff_nifds])
     throw LIBRAW_EXCEPTION_IO_CORRUPT;
+
+  /* RowInterleaveFactor and ColumnInterleaveFactor (DNG 1.2 and 1.7.1): the
+     stored image is a grid of subimages, each holding every Fth row and/or
+     column, and it is that grid the tile grid covers. DNG Converter writes a
+     CFA mosaic this way for JPEG XL - both factors 2, so each 2x2 phase is
+     its own quarter-size subimage, top-left phase top-left - because the
+     codec has no notion of interleaved pixels. A stored position maps back
+     to an image position below; with both factors 1 the map is the
+     identity. The tags are not specific to JPEG XL, but no other LibRaw
+     decoder reads them. */
+  const unsigned row_f = ifd->row_interleave > 1 ? ifd->row_interleave : 1;
+  const unsigned col_f = ifd->col_interleave > 1 ? ifd->col_interleave : 1;
+  const bool interleaved = row_f > 1 || col_f > 1;
+  const unsigned sub_h = (raw_height + row_f - 1) / row_f;
+  const unsigned sub_w = (raw_width + col_f - 1) / col_f;
 
   /* A stripped image is the same grid one segment wide, so once the segment
      size is known the rest of the geometry is one formula for both.
@@ -197,14 +213,33 @@ void LibRaw::jxl_dng_load_raw()
 
     for (unsigned r = 0; r < dh; r++)
     {
-      if (trow + r >= raw_height)
+      const unsigned srow = trow + r;
+      if (srow >= (interleaved ? row_f * sub_h : raw_height))
         break;
       /* Raw-sensor coordinates: adobe_copy_pixel() drops anything past the
          raw frame, and unpack() applies the margins once the whole image is
          in. */
       ushort *rp = &pixels[(size_t)r * dw * nc];
+      if (!interleaved)
+      {
+        for (unsigned col = 0; col < dw; col++)
+          adobe_copy_pixel(srow, tcol + col, &rp);
+        continue;
+      }
+      /* Subimage k holds the rows congruent to k mod F, in order. */
+      const unsigned kr = srow / sub_h;
+      const unsigned row = (srow - kr * sub_h) * row_f + kr;
       for (unsigned col = 0; col < dw; col++)
-        adobe_copy_pixel(trow + r, tcol + col, &rp);
+      {
+        const unsigned scol = tcol + col;
+        if (scol >= col_f * sub_w)
+        {
+          rp += nc; /* past the stored grid; nothing to place */
+          continue;
+        }
+        const unsigned kc = scol / sub_w;
+        adobe_copy_pixel(row, (scol - kc * sub_w) * col_f + kc, &rp);
+      }
     }
   }
 }
