@@ -70,6 +70,13 @@ void LibRaw::jxl_dng_load_raw()
   /* adobe_copy_pixel() writes tiff_samples channels into a ushort[4] row. */
   if (tiff_samples < 1 || tiff_samples > 4)
     throw LIBRAW_EXCEPTION_UNSUPPORTED_FORMAT;
+  /* Half-float JPEG XL is a legal DNG 1.7 shape and identify() routes it here
+     regardless of SampleFormat, unlike compression 8. Nothing downstream is
+     prepared for it: the callback is told nothing about sample format, and
+     the samples would be copied into an integer buffer as though they were
+     integers. Report it unsupported rather than succeeding with garbage. */
+  if (is_floating_point())
+    throw LIBRAW_EXCEPTION_UNSUPPORTED_FORMAT;
 
   /* The IFD being unpacked is the one the data offset points into - same
      idiom as is_floating_point(). Its `bytes` field holds the position of the
