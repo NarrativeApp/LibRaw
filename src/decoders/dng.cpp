@@ -173,7 +173,6 @@ void LibRaw::jxl_dng_load_raw()
         adobe_copy_pixel(trow + r, tcol + col, &rp);
     }
   }
-  maximum = 0xffff;
 }
 
 void LibRaw::adobe_copy_pixel(unsigned row, unsigned col, ushort **rp)
