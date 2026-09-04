@@ -45,20 +45,30 @@ extern "C" int libraw_internal_have_jxl_decoder(void)
 
 /* JPEG XL compressed DNG (compression 52546), DNG 1.7 and later.
 
-   Structurally the same walk as lossy_dng_load_raw(): step through the
-   segments, decode each, and place it at its position in the tile grid. Two
-   differences. The samples are linear 16-bit, so unlike the 8-bit lossy JPEG
-   path there is no opcode-8 curve to apply. And the decoder is handed whole
-   buffers rather than a stream, so each segment's length has to come from the
-   TileByteCounts/StripByteCounts array rather than being discovered while
-   decoding. */
+   Structurally the same walk as lossless_dng_load_raw(): step through the
+   segments, decode each, and hand its samples to adobe_copy_pixel() at the
+   segment's position in the tile grid. The difference is that the decoder is
+   given whole buffers rather than a stream, so each segment's length has to
+   come from the TileByteCounts/StripByteCounts array rather than being
+   discovered while decoding.
+
+   Samples go through adobe_copy_pixel() rather than being written straight
+   into image[] for three reasons: it dispatches to raw_image for the CFA and
+   single-colour shapes unpack() allocates that way, it writes at raw-sensor
+   coordinates so unpack() can apply the ActiveArea margins afterwards, and it
+   applies curve[], which a JPEG XL DNG carrying a LinearizationTable needs
+   exactly as a lossless one does. */
 void LibRaw::jxl_dng_load_raw()
 {
   if (!s_jxl_decoder)
     throw LIBRAW_EXCEPTION_UNSUPPORTED_FORMAT;
-  if (!image)
+  /* unpack() allocates raw_image for a CFA mosaic or a single-colour image
+     and image for everything else. adobe_copy_pixel() writes to whichever is
+     present, so either will do - but one has to be. */
+  if (!image && !raw_image)
     throw LIBRAW_EXCEPTION_IO_CORRUPT;
-  if (colors < 1 || colors > 4) /* image rows are ushort[4] */
+  /* adobe_copy_pixel() writes tiff_samples channels into a ushort[4] row. */
+  if (tiff_samples < 1 || tiff_samples > 4)
     throw LIBRAW_EXCEPTION_UNSUPPORTED_FORMAT;
 
   /* The IFD being unpacked is the one the data offset points into - same
@@ -124,7 +134,7 @@ void LibRaw::jxl_dng_load_raw()
       widest = (size_t)lengths[s];
   }
 
-  const size_t capacity = (size_t)seg_width * seg_height * colors;
+  const size_t capacity = (size_t)seg_width * seg_height * tiff_samples;
   std::vector<ushort> pixels(capacity);
   std::vector<unsigned char> segment(widest);
 
@@ -141,23 +151,26 @@ void LibRaw::jxl_dng_load_raw()
     if (s_jxl_decoder(segment.data(), len, pixels.data(), capacity, &dw, &dh,
                       &dc) != 0)
       throw LIBRAW_EXCEPTION_DECODE_JPEG;
-    if (dc != (unsigned)colors || dw > seg_width || dh > seg_height)
+    /* The codestream carries one channel per TIFF sample - one for a CFA
+       mosaic, three for a demosaiced LinearRaw frame - which is also what
+       adobe_copy_pixel() consumes per pixel. */
+    if (dc != (unsigned)tiff_samples || dw > seg_width || dh > seg_height)
       throw LIBRAW_EXCEPTION_DECODE_JPEG;
-    const unsigned nc = (unsigned)colors; /* == dc, checked above */
+    const unsigned nc = (unsigned)tiff_samples; /* == dc, checked above */
 
     const unsigned trow = (s / across) * seg_height;
     const unsigned tcol = (s % across) * seg_width;
 
     for (unsigned r = 0; r < dh; r++)
     {
-      const unsigned row = trow + r;
-      if (row >= height)
+      if (trow + r >= raw_height)
         break;
-      const ushort *src = &pixels[(size_t)r * dw * nc];
-      ushort(*dst)[4] = &image[(size_t)row * width + tcol];
-      for (unsigned col = 0; col < dw && tcol + col < width; col++)
-        for (unsigned c = 0; c < nc; c++)
-          dst[col][c] = src[col * nc + c];
+      /* Raw-sensor coordinates: adobe_copy_pixel() drops anything past the
+         raw frame, and unpack() applies the margins once the whole image is
+         in. */
+      ushort *rp = &pixels[(size_t)r * dw * nc];
+      for (unsigned col = 0; col < dw; col++)
+        adobe_copy_pixel(trow + r, tcol + col, &rp);
     }
   }
   maximum = 0xffff;

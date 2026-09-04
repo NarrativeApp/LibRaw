@@ -54,6 +54,8 @@ int LibRaw::get_decoder_info(libraw_decoder_info_t *d_info)
   else if (load_raw == &LibRaw::jxl_dng_load_raw)
   {
     d_info->decoder_name = "jxl_dng_load_raw()";
+    d_info->decoder_flags =
+        LIBRAW_DECODER_HASCURVE | LIBRAW_DECODER_ADOBECOPYPIXEL;
     /* Whether JPEG XL is decodable is a runtime question now - it depends on
        the host having registered a decoder - so ask rather than testing a
        build flag. */
