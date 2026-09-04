@@ -21,9 +21,6 @@ const char *LibRaw::unpack_function_name()
   return decoder_info.decoder_name;
 }
 
-/* Defined in decoders/dng.cpp, next to the callback static it reads. */
-extern "C" int libraw_internal_have_jxl_decoder(void);
-
 int LibRaw::get_decoder_info(libraw_decoder_info_t *d_info)
 {
   if (!d_info)
@@ -62,7 +59,7 @@ int LibRaw::get_decoder_info(libraw_decoder_info_t *d_info)
        build flag. A DNG SDK build that supports JPEG XL is the exception:
        there unpack() reaches try_dngsdk() before load_raw, so the file
        decodes with or without a host decoder. */
-    if (!libraw_internal_have_jxl_decoder())
+    if (!haveJxlDecoder())
       d_info->decoder_flags = LIBRAW_DECODER_UNSUPPORTED_FORMAT;
 #endif
   }

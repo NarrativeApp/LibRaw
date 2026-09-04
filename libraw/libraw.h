@@ -297,6 +297,12 @@ public:
   static int cameraCount();
   static const char *strprogress(enum LibRaw_progress);
   static const char *strerror(int p);
+
+  /* JPEG XL DNG decoder hook; see libraw_set_jxl_decoder() above for the
+     contract. Process-wide rather than per-instance, so it is a static
+     member - the C entry points are thin wrappers over these. */
+  static void setJxlDecoder(libraw_jxl_decoder_callback cb);
+  static int haveJxlDecoder();
   /* dcraw emulation */
   int dcraw_ppm_tiff_writer(const char *filename);
   int dcraw_thumb_writer(const char *fname);

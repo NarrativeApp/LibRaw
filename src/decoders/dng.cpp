@@ -30,15 +30,15 @@ void LibRaw::vc5_dng_load_raw_placeholder()
    unsupported exactly as they were before this hook existed. */
 static libraw_jxl_decoder_callback s_jxl_decoder = NULL;
 
-/* Internal accessors; the public libraw_set_jxl_decoder() /
-   libraw_have_jxl_decoder() entry points live in libraw_c_api.cpp with the
-   rest of the C API, and reach the static through these. */
-extern "C" void libraw_internal_set_jxl_decoder(libraw_jxl_decoder_callback cb)
+/* The public libraw_set_jxl_decoder() / libraw_have_jxl_decoder() entry
+   points live in libraw_c_api.cpp with the rest of the C API and forward to
+   these. */
+void LibRaw::setJxlDecoder(libraw_jxl_decoder_callback cb)
 {
   s_jxl_decoder = cb;
 }
 
-extern "C" int libraw_internal_have_jxl_decoder(void)
+int LibRaw::haveJxlDecoder()
 {
   return s_jxl_decoder != NULL;
 }
