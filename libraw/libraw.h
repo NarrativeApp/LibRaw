@@ -152,6 +152,15 @@ extern "C"
      geometry is reported back through `width`, `height` and `channels`.
      Returns 0 on success, non-zero to fail the unpack.
 
+     `*channels` must come back equal to the file's SamplesPerPixel: one for a
+     CFA mosaic, three for a demosaiced LinearRaw frame. `*width` and
+     `*height` may exceed the frame, since a tile is padded out to a multiple
+     of 16 - `out_samples` allows for that, and LibRaw drops the overhang.
+
+     Samples are passed through unscaled, in whatever range the codestream
+     carries. LibRaw applies the file's LinearizationTable and reads its black
+     and white levels from the DNG tags, so the decoder must not normalise.
+
      Register before the first concurrent libraw_open_file(): the callback
      pointer is a plain static with no synchronisation, so registering it
      while another thread is unpacking is a data race. Registering the same
