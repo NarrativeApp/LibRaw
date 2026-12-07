@@ -3006,6 +3006,31 @@ void LibRaw::identify_finetune_dcr(char head[64], INT64 fsize, INT64 flen)
 
           }
         }
+        else if (unique_id == SonyID_ILCE_7RM6)
+        {
+          if (raw_width == 10240) // FF, Lossless compressed
+          {
+            width = 9984;
+            height = 6656;
+          }
+          else if (raw_width == 10016) // FF compressed (RAW 2)
+          {
+            width = 9984;
+            height = 6656;
+          }
+          else if (raw_width == 6656) // APS-C, Lossless compressed
+          {
+            width = 6528;
+            height = 4352;
+          }
+          else if (raw_width == 6592) // APS-C compressed (RAW 2)
+          {
+            width = 6528;
+            height = 4352;
+          }
+          else
+            imgdata.process_warnings |= LIBRAW_WARN_VENDOR_CROP_SUGGESTED;
+        }
 		else if (raw_width == 3984) 
 		{ // Sony DSC-R1;
 			width = 3925;
@@ -3132,7 +3157,8 @@ void LibRaw::identify_finetune_dcr(char head[64], INT64 fsize, INT64 flen)
 
 		  /* need samples for lossy small/medium w/ APC crop*/
         }
-        else if ((unique_id == SonyID_ILCE_7M4)|| (unique_id == SonyID_ILCE_7CM2) || (unique_id == SonyID_ILME_FX2))
+        else if ((unique_id == SonyID_ILCE_7M4)|| (unique_id == SonyID_ILCE_7CM2) || (unique_id == SonyID_ILME_FX2)
+                 || (unique_id == SonyID_ILCE_7M5))
         {
           if (raw_width == 7168 && raw_height == 5120) 
           {
@@ -3157,6 +3183,11 @@ void LibRaw::identify_finetune_dcr(char head[64], INT64 fsize, INT64 flen)
           else if (raw_width == 7040) // FF uncompressed/lossy
           {
             width -= 12;
+          }
+          else if (raw_width == 4640) // ILCE-7M5 APS-C compressed (RAW 2)
+          {
+            width = 4624;
+            height = 3080;
           }
 		  else
             imgdata.process_warnings |= LIBRAW_WARN_VENDOR_CROP_SUGGESTED;
