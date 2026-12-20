@@ -336,6 +336,10 @@ void LibRaw::setSonyBodyFeatures(unsigned long long id) {
        LIBRAW_SONY_Tag2010None, 0xffff, 0xffff, 0xffff, 0xffff, 0xffff},
       {SonyID_ILME_FX2, sbfILCE_FF,
        LIBRAW_SONY_Tag2010None, 0xffff, 0xffff, 0xffff, 0xffff, 0xffff},
+      {SonyID_ILCE_7M5, sbfILCE_FF,
+       LIBRAW_SONY_Tag2010None, 0xffff, 0xffff, 0xffff, 0xffff, 0xffff},
+      {SonyID_ILCE_7RM6, sbfILCE_FF,
+       LIBRAW_SONY_Tag2010None, 0xffff, 0xffff, 0xffff, 0xffff, 0xffff},
       {SonyID_ILCE_7RM3A, sbfILCE_FF,
        LIBRAW_SONY_Tag2010i, 0x0320, 0x019f, 0x024b, 0x024c, 0x0208},
       {SonyID_ILCE_7RM4A, sbfILCE_FF,
@@ -446,6 +450,8 @@ void LibRaw::setSonyBodyFeatures(unsigned long long id) {
     }
     break;
   case SonyID_ILME_FX2:
+  case SonyID_ILCE_7M5:
+  case SonyID_ILCE_7RM6:
   case SonyID_ZV_E1:
   case SonyID_ILCE_6700:
   case SonyID_ILCE_7CR:
@@ -785,7 +791,8 @@ printf ("==>> Tag9050, len: 0x%04x, type: %s, model: =%s=, CamID: %llu, ARW vers
     sprintf(imgdata.shootinginfo.InternalBodySerial, "%06llx",
             (b88 << 40) + (b89 << 32) + (b8a << 24) + (b8b << 16) + (b8c << 8) + b8d);
 
-  } else if (imSony.group9050 == LIBRAW_SONY_Tag9050d) {
+  } else if ((imSony.group9050 == LIBRAW_SONY_Tag9050d) &&
+             (id != SonyID_ILCE_7M5)) {
     unsigned start_InternalBodySerial = 0x38;
     if (len <= start_InternalBodySerial+5) return;
     unsigned long long b38 = SonySubstitution[buf[start_InternalBodySerial]];
